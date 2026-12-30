@@ -83,10 +83,15 @@ def _append_fp_text(
     layer: str,
 ) -> None:
     lines.append(
-        f'    (fp_text {kind} "{text}" (at {_fmt_mm(x_mm)} {_fmt_mm(y_mm)}) (layer "{layer}")'
+        f'    (fp_text {kind} "{_kq(text)}" (at {_fmt_mm(x_mm)} {_fmt_mm(y_mm)}) (layer "{layer}")'
     )
     lines.append('      (effects (font (size 1 1) (thickness 0.15)))')
     lines.append("    )")
+
+def _kq(text: object) -> str:
+    """Escape a string for a quoted KiCad s-expression token (\\ and \")."""
+    return str(text).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+
 
 def export_kicad_pcb(board: Board, path: Path | str) -> Path:
     """Write the board as a KiCad 8 .kicad_pcb file."""
@@ -128,7 +133,7 @@ def export_kicad_pcb(board: Board, path: Path | str) -> Path:
     lines.append('  (net 0 "")')
     net_names = board.get_net_names()
     for i, name in enumerate(net_names, start=1):
-        lines.append(f'  (net {i} "{name}")')
+        lines.append(f'  (net {i} "{_kq(name)}")')
 
     net_id_map = {name: i + 1 for i, name in enumerate(net_names)}
 
@@ -148,7 +153,7 @@ def export_kicad_pcb(board: Board, path: Path | str) -> Path:
         attr = _footprint_attr(comp)
         min_x, min_y, max_x, max_y = _component_body_bounds(comp)
 
-        lines.append(f'  (footprint "{footprint_name}"')
+        lines.append(f'  (footprint "{_kq(footprint_name)}"')
         lines.append(f'    (layer "{comp.layer}")')
         lines.append(
             f"    (at {_fmt_mm(comp.x_mm)} {_fmt_mm(comp.y_mm)} {_fmt_mm(comp.rotation_deg)})"
@@ -178,12 +183,12 @@ def export_kicad_pcb(board: Board, path: Path | str) -> Path:
             pad_layers = _pad_layers_for(comp, pad.drill_mm)
 
             lines.append(
-                f'    (pad "{pad.number}" {pad_type} {pad_shape} '
+                f'    (pad "{_kq(pad.number)}" {pad_type} {pad_shape} '
                 f"(at {_fmt_mm(rel_x)} {_fmt_mm(rel_y)}{angle_str}) "
                 f"(size {_fmt_mm(pad.width_mm)} {_fmt_mm(pad.height_mm)})"
                 f"{drill_str} "
                 f"{pad_layers} "
-                f'(net {net_id} "{pad.net_name}"))'
+                f'(net {net_id} "{_kq(pad.net_name)}"))'
             )
         lines.append("  )")
 
