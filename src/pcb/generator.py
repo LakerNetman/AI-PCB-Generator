@@ -144,10 +144,15 @@ class Board:
     constraints: DesignConstraints = field(default_factory=DesignConstraints)
 
     def unrouted_nets(self) -> list[str]:
-        """Nets with two or more pads but no routed copper (only guide lines)."""
-        routed = {t.net_name for t in self.traces if not t.is_ratsnest}
-        return [n for n in self.get_net_names()
-                if n not in routed and len(self.get_pads_for_net(n)) >= 2]
+        """Nets whose pads the routed copper does not fully connect.
+
+        Connectivity-based: a net with some copper but one pad left open is
+        still unrouted (one real segment used to mark the whole net routed).
+        """
+        from src.pcb.specctra import unconnected_pad_pairs  # avoid import cycle
+
+        open_nets = {a.net_name for a, _ in unconnected_pad_pairs(self)}
+        return [n for n in self.get_net_names() if n in open_nets]
 
     def get_all_pads(self) -> list[Pad]:
         pads = []
