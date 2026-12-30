@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -77,11 +78,17 @@ class NgSpiceEngine:
 
             raw_output = proc.stdout + "\n" + proc.stderr
 
-            if proc.returncode != 0 and not os.path.isfile(raw_path):
+            # A non-zero exit means the run stopped (e.g. "timestep too small"):
+            # a raw file may still exist with a truncated waveform, which must not
+            # be shown as a complete result.
+            if proc.returncode != 0:
+                errors = [ln for ln in raw_output.splitlines()
+                          if re.search(r"error|too small|abort|singular", ln, re.I)]
+                detail = "\n".join(errors[-8:]) or proc.stderr[-500:]
                 return SimulationResult(
                     analysis_type=config.analysis_type,
                     success=False,
-                    error_message=f"NgSpice exited with code {proc.returncode}:\n{proc.stderr[:500]}",
+                    error_message=f"NgSpice stopped with code {proc.returncode}:\n{detail}",
                     engine_used="ngspice",
                     raw_output=raw_output,
                 )

@@ -39,6 +39,13 @@ _VOLTAGE_MAP: dict[str, float] = {
 _NODE_CHAR_MAP = {"+": "_p", "-": "_n"}
 
 
+def _is_adjustable_regulator(comp: ComponentSpec) -> bool:
+    """LM317/LM350/LM338 and '-ADJ' parts, or a pin named ADJ."""
+    if re.search(r"LM3(?:17|50|38)|[-_ ]ADJ\b", (comp.value or "").upper()):
+        return True
+    return any((p.name or "").strip().lower() in ("adj", "adjust") for p in comp.pins)
+
+
 def _net_to_node(net_name: str) -> str:
     """Convert a net name to a SPICE node name. GND variants → '0'.
 
@@ -426,6 +433,21 @@ class SpiceNetlistWriter:
         ref = comp.ref
         info = _regulator_info(comp.value)
         in_net, gnd_net, out_net = self._regulator_nets(comp)
+        if out_net and _is_adjustable_regulator(comp):
+            # LM317-style: OUT sits 1.25 V above ADJ; the resistor divider on
+            # ADJ sets the output, so it is not taken from the net name.
+            adj_node = self._node_for_net(gnd_net) if gnd_net else "0"
+            out_node = self._node_for_net(out_net)
+            self._sourced_nets.add(out_net.lower())
+            # The output current must come from the supply side, not circulate
+            # through the divider: a ground-referenced source follows V(ADJ)
+            # (E, gain 1) and the 1.25 V reference sits on top of it.
+            return (
+                f"* {ref} {comp.value}: adjustable regulator, OUT = ADJ + 1.25 V\n"
+                f"E{ref}_adj {ref}_adj_buf 0 {adj_node} 0 1\n"
+                f"V{ref}_reg {ref}_reg_int {ref}_adj_buf DC 1.25\n"
+                f"R{ref}_reg {ref}_reg_int {out_node} 0.01"
+            )
         vout = info.vout if info else (_detect_voltage(out_net) if out_net else None)
         if not out_net or vout is None:
             msg = (f"{ref} ({comp.value}) regulator: output voltage or pins not recognised; "

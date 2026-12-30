@@ -469,30 +469,44 @@ class PythonSolver:
         if ckt.n == 0:
             return self._fail("tran", "No nodes found")
 
-        dt = config.tran_step
         t_stop = config.tran_stop
-        t_start = config.tran_start
-        n_steps = int((t_stop - t_start) / dt) + 1
-        if n_steps > 50000:  # limit to a reasonable number of points
-            dt = (t_stop - t_start) / 50000
-            n_steps = 50001
-        times = np.linspace(t_start, t_stop, n_steps)
+        t_start = max(0.0, config.tran_start)
+        # Integrate from t=0 (power-on) with a step that divides t_stop exactly,
+        # so every sample's time label matches the state it holds.
+        n_steps = max(1, min(50000, int(np.ceil(t_stop / config.tran_step - 1e-9))))
+        dt = t_stop / n_steps
 
         visible = self._visible_nodes(ckt)
         history: dict[str, list[float]] = {name: [] for name in visible}
+        times: list[float] = []
 
-        # Start from rest (capacitors discharged, no inductor current)
-        x_prev = np.zeros(ckt.size)
-        for _ in range(n_steps):
+        def record(t: float, x) -> None:
+            if t >= t_start - dt * 1e-6:
+                times.append(t)
+                for name, idx in visible.items():
+                    history[name].append(float(x[idx]))
+
+        # Start from rest (capacitors discharged, no inductor current). The t=0
+        # sample is the instant after switch-on: a vanishing step from rest.
+        rest = np.zeros(ckt.size)
+        try:
+            x = ckt.solve_nonlinear("tran", rest, dt=dt * 1e-9, x_prev=rest)
+        except np.linalg.LinAlgError:
+            x = None
+        if x is None:
+            return self._fail("tran", "Transient step did not converge")
+        record(0.0, x)
+        x_prev = rest
+        for k in range(1, n_steps + 1):
             try:
                 x = ckt.solve_nonlinear("tran", x_prev, dt=dt, x_prev=x_prev)
             except np.linalg.LinAlgError:
                 x = None
             if x is None:
                 return self._fail("tran", "Transient step did not converge")
-            for name, idx in visible.items():
-                history[name].append(float(x[idx]))
+            record(k * dt, x)
             x_prev = x
+        times = np.array(times)
 
         x_axis = WaveformData(name="time", unit="s", values=times)
         signals = {
