@@ -95,9 +95,21 @@ def _parse_netlist(netlist: str):
     vsources: list[_VSource] = []
     diode_lines: list[list[str]] = []
     models: dict[str, dict] = {}
+    unsupported: list[str] = []
+    in_subckt = False
 
     for line in netlist.splitlines():
         line = line.strip()
+        # Subcircuit bodies (e.g. the ideal op-amp) are definitions, not parts
+        # of the circuit; their "Rout out 0" line must not become a resistor.
+        if line.lower().startswith(".subckt"):
+            in_subckt = True
+            continue
+        if line.lower().startswith(".ends"):
+            in_subckt = False
+            continue
+        if in_subckt:
+            continue
         if not line or line.startswith("*") or line.startswith("."):
             if line.lower().startswith(".model"):
                 _parse_model(line, models)
@@ -139,6 +151,9 @@ def _parse_netlist(netlist: str):
         elif first.startswith("D"):
             diode_lines.append(parts)
 
+        else:  # Q, M, X, K, E, G...: elements this solver does not model
+            unsupported.append(parts[0])
+
     # Diodes are built after all .model lines are known
     diodes: list[_Diode] = []
     for parts in diode_lines:
@@ -150,7 +165,7 @@ def _parse_netlist(netlist: str):
             rs=params.get("RS", 0.0),
         ))
 
-    return resistors, capacitors, inductors, vsources, diodes
+    return resistors, capacitors, inductors, vsources, diodes, unsupported
 
 
 def _parse_model(line: str, models: dict):
@@ -373,7 +388,16 @@ class PythonSolver:
     def solve(self, netlist: str, config: AnalysisConfig) -> SimulationResult:
         """Run simulation on a SPICE netlist string."""
         try:
-            resistors, capacitors, inductors, vsources, diodes = _parse_netlist(netlist)
+            resistors, capacitors, inductors, vsources, diodes, unsupported = _parse_netlist(netlist)
+            if unsupported:
+                # Dropping them would report a plausible but wrong circuit as a success.
+                return self._fail(
+                    config.analysis_type,
+                    "The built-in solver can't simulate transistors, MOSFETs, op-amps "
+                    f"or coupled inductors ({', '.join(unsupported[:6])}"
+                    f"{', ...' if len(unsupported) > 6 else ''}). Install ngspice to "
+                    "simulate this circuit.",
+                )
 
             if config.analysis_type == "op":
                 return self._solve_dc_op(resistors, capacitors, inductors, vsources, diodes)

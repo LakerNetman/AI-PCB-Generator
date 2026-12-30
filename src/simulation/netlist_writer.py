@@ -83,6 +83,9 @@ class _Regulator:
 def _regulator_info(value: str) -> _Regulator | None:
     """Output voltage, dropout and default pinout for common regulator part numbers."""
     v = value.upper().replace(" ", "")
+    m = re.search(r"79[LM]?(\d{2})", v)                     # 7905, 79L12: negative
+    if m and int(m.group(1)) > 0:
+        return _Regulator(-float(int(m.group(1))), 2.0, (2, 1, 3))  # pins GND, IN, OUT
     m = re.search(r"78[LM]?(\d{2})", v)                     # 7805, 78L05, LM7812
     if m and int(m.group(1)) > 0:
         return _Regulator(float(int(m.group(1))), 2.0, (1, 2, 3))
@@ -134,10 +137,11 @@ class SpiceNetlistWriter:
             node = _net_to_node(net.name)
             if node != "0":
                 base, n = node, 2
-                while node in used:
+                # ngspice is case-insensitive: "EN" and "En" would be one node.
+                while node.lower() in used:
                     node = f"{base}_{n}"
                     n += 1
-                used.add(node)
+                used.add(node.lower())
             self._nodes[net.name] = node
 
         self._reset()
@@ -432,8 +436,10 @@ class SpiceNetlistWriter:
         dropout = info.dropout if info else 0.5
         vin = _detect_voltage(in_net) if in_net else None
         note = "ideal regulator"
-        if vin is not None and vin - dropout < vout:
-            new_v = max(0.0, vin - dropout)
+        # Negative regulators (79xx) need the input more negative than the output.
+        short = (vin is not None and (vin - dropout < vout if vout >= 0 else vin + dropout > vout))
+        if short:
+            new_v = max(0.0, vin - dropout) if vout >= 0 else min(0.0, vin + dropout)
             msg = (f"{ref}: input {vin:g} V is below {vout:g} V + {dropout:g} V dropout; "
                    f"output modelled as {new_v:g} V.")
             self.warnings.append(msg)
@@ -484,7 +490,9 @@ class SpiceNetlistWriter:
         if t == "op":
             return ".op"
         if t == "tran":
-            return f".tran {config.tran_step:.6g} {config.tran_stop:.6g} {config.tran_start:.6g}"
+            # uic: start from rest (power-on), as the built-in solver does; without it
+            # ngspice starts from the DC operating point and DC-only circuits are flat.
+            return f".tran {config.tran_step:.6g} {config.tran_stop:.6g} {config.tran_start:.6g} uic"
         if t == "ac":
             return f".ac {config.ac_sweep_type} {config.ac_n_points} {config.ac_f_start:.6g} {config.ac_f_stop:.6g}"
         if t == "dc":
