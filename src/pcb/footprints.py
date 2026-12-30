@@ -46,8 +46,9 @@ def _chip(code: str) -> list[PadDef]:
 def _sot23() -> list[PadDef]:
     w, h = 1.475, 0.60
     return [
-        PadDef("1", -0.9375, 0.95, w, h),
-        PadDef("2", -0.9375, -0.95, w, h),
+        # KiCad SOT-23: pin 1 top-left, pin 2 bottom-left (Y-down), pin 3 right.
+        PadDef("1", -0.9375, -0.95, w, h),
+        PadDef("2", -0.9375, 0.95, w, h),
         PadDef("3", 0.9375, 0.0, w, h),
     ]
 
@@ -87,6 +88,34 @@ def _quad(n: int, body: float, pitch: float) -> list[PadDef]:
     for i in range(per_side):  # top, right to left
         pads.append(PadDef(str(num), -start - i * pitch, -offset, width, length)); num += 1
     return pads
+
+
+# Standard QFP body (mm) and pitch (mm) by pin count, used when the name only
+# says e.g. "LQFP-64".
+_QFP_STD = {
+    32: (7.0, 0.8),
+    44: (10.0, 0.8),
+    48: (7.0, 0.5),
+    64: (10.0, 0.5),
+    80: (12.0, 0.5),
+    100: (14.0, 0.5),
+    128: (14.0, 0.4),
+    144: (20.0, 0.5),
+}
+
+
+def _quad_corners_overlap(pads: list[PadDef], n: int) -> bool:
+    """True if the last pad of one side touches the first pad of the next."""
+    per_side = n // 4
+    def box(p: PadDef):
+        return (p.x_mm - p.width_mm / 2, p.x_mm + p.width_mm / 2,
+                p.y_mm - p.height_mm / 2, p.y_mm + p.height_mm / 2)
+    for a_i, b_i in ((0, n - 1), (per_side - 1, per_side), (2 * per_side - 1, 2 * per_side),
+                     (3 * per_side - 1, 3 * per_side)):
+        a, b = box(pads[a_i]), box(pads[b_i])
+        if a[0] < b[1] and b[0] < a[1] and a[2] < b[3] and b[2] < a[3]:
+            return True
+    return False
 
 
 def _dip(n: int, row: float = 7.62) -> list[PadDef]:
@@ -159,7 +188,10 @@ def lookup(package: str, footprint: str, pin_count: int) -> list[PadDef] | None:
     soic = re.search(r"SOIC-?(\d+)", name)
     if soic:
         n = int(soic.group(1))
-        wide = "7.5X" in name or "W" in name.split("SOIC")[1][:6]
+        # 20 pins and up are almost always the 7.5 mm wide body; 8-16 the 3.9 mm one.
+        narrow_marked = "3.9X" in name
+        wide = ("7.5X" in name or "W" in name.split("SOIC")[1][:6]
+                or (n >= 20 and not narrow_marked))
         x = 4.65 if wide else 2.475
         return fits(_dual_row_smd(n, 1.27, x, 1.95 if not wide else 2.0, 0.6))
 
@@ -168,14 +200,30 @@ def lookup(package: str, footprint: str, pin_count: int) -> list[PadDef] | None:
         n = int(qfp.group(1))
         if n % 4:
             return None
-        body = _float(r"_(\d+(?:\.\d+)?)X\d", name) or 7.0
-        pitch = _float(r"_P(\d+(?:\.\d+)?)MM", name) or (0.8 if n <= 32 else 0.5)
-        return fits(_quad(n, body, pitch))
+        body = _float(r"_(\d+(?:\.\d+)?)X\d", name)
+        pitch = _float(r"_P(\d+(?:\.\d+)?)MM", name)
+        if body is None or pitch is None:
+            # Common JEDEC body/pitch per pin count; anything else is a guess,
+            # so keep generic pads rather than invent a footprint.
+            std = _QFP_STD.get(n)
+            if std is None or (body is not None and body != std[0]) or (
+                    pitch is not None and pitch != std[1]):
+                return None
+            body, pitch = std
+        pads = _quad(n, body, pitch)
+        return fits(pads) if not _quad_corners_overlap(pads, n) else None
 
     dip = re.search(r"DIP-?(\d+)", name)
     if dip:
         n = int(dip.group(1))
-        row = 15.24 if ("W15.24" in name or n >= 24 and "W7.62" not in name) else 7.62
+        # 300 mil is the default up to 28 pins (ATmega328P, 74xx, 555); 600 mil
+        # from 32 pins (40-pin MCUs, EPROMs) unless the name says otherwise.
+        if "W15.24" in name:
+            row = 15.24
+        elif "W7.62" in name:
+            row = 7.62
+        else:
+            row = 15.24 if n >= 32 else 7.62
         return fits(_dip(n, row)) if n % 2 == 0 else None
 
     # Two-terminal chips: "0805", "R_0805_2012Metric", "LED_0805", "C_0603"
