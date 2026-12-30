@@ -35,6 +35,7 @@ _R_NOTATION_RE = re.compile(r"^(\d*)[Rr](\d*)$")
 
 # Characters that separate a value from ratings/tolerances: "10uF 25V", "100n/50V"
 _TOKEN_SPLIT_RE = re.compile(r"[\s,;/]+")
+_NUM_SPACE_UNIT_RE = re.compile(r"(\d)\s+(?=[a-zA-Zµμ\u03a9])")
 
 
 def _strip_unit(token: str) -> str:
@@ -114,7 +115,10 @@ def parse_value(text: str) -> float:
     if not text or not text.strip():
         return 0.0
 
-    for token in _TOKEN_SPLIT_RE.split(text.strip()):
+    # "10 uF", "4.7 kΩ": join a number to the prefix/unit that follows it,
+    # otherwise the bare number would be taken and the prefix lost.
+    text = _NUM_SPACE_UNIT_RE.sub(r"\1", text.strip())
+    for token in _TOKEN_SPLIT_RE.split(text):
         if token:
             value = _parse_token(token)
             if value is not None:
